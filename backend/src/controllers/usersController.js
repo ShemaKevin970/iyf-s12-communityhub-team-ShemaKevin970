@@ -1,86 +1,171 @@
 
-const users = [
-  { id: 1, name: 'John Doe', email: 'john@example.com' },
-  { id: 2, name: 'Jane Smith', email: 'jane@example.com' },
-];
+const mongoose = require('mongoose');
+const User = require('../models/User');
+const Post = require('../models/Post');
 
 // GET /api/users
-const getAllUsers = (req, res) => {
-  res.status(200).json({
-    success: true,
-    count: users.length,
-    data: users,
-  });
+const getAllUsers = async (req, res, next) => {
+  try {
+    const users = await User.find().select('name email createdAt');
+
+    res.status(200).json({
+      success: true,
+      count: users.length,
+      data: users,
+    });
+  } catch (error) {
+    next(error);
+  }
 };
 
 // GET /api/users/:id
-const getUserById = (req, res) => {
-  const id = Number(req.params.id);
-  const user = users.find((user) => user.id === id);
+const getUserById = async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid user ID',
+      });
+    }
 
-  if (!user) {
-    return res.status(404).json({
-      success: false,
-      message: 'User not found',
+    const user = await User.findById(req.params.id)
+      .select('name email createdAt');
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found',
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      data: user,
     });
+  } catch (error) {
+    next(error);
   }
-
-  res.status(200).json({
-    success: true,
-    data: user,
-  });
 };
 
-// POST /api/users
-const createUser = (req, res) => {
-  const { name, email } = req.body;
-
-  if (!name || typeof name !== 'string' || !name.trim()) {
-    return res.status(400).json({
-      success: false,
-      message: 'Name is required',
+// GET /api/users/me
+const getMyProfile = async (req, res, next) => {
+  try {
+    res.status(200).json({
+      success: true,
+      data: {
+        id: req.user._id,
+        name: req.user.name,
+        email: req.user.email,
+        role: req.user.role,
+      },
     });
+  } catch (error) {
+    next(error);
   }
+};
 
-  const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// PUT /api/users/me
+const updateMyProfile = async (req, res, next) => {
+  try {
+    const { name, email } = req.body;
+    const updates = {};
 
-  if (!email || !emailPattern.test(email)) {
-    return res.status(400).json({
-      success: false,
-      message: 'A valid email is required',
+    if (name !== undefined) {
+      if (typeof name !== 'string' || name.trim().length < 2) {
+        return res.status(400).json({
+          success: false,
+          message: 'Name must contain at least 2 characters',
+        });
+      }
+
+      updates.name = name.trim();
+    }
+
+    if (email !== undefined) {
+      if (
+        typeof email !== 'string' ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please provide a valid email',
+        });
+      }
+
+      updates.email = email.trim().toLowerCase();
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Provide a name or email to update',
+      });
+    }
+
+    Object.assign(req.user, updates);
+    await req.user.save();
+
+    res.status(200).json({
+      success: true,
+      message: 'Profile updated successfully',
+      data: {
+        id: req.user._id,
+        name: req.user.name,
+        email: req.user.email,
+        role: req.user.role,
+      },
     });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'Email already registered',
+      });
+    }
+
+    next(error);
   }
+};
 
-  const normalizedEmail = email.trim().toLowerCase();
+// GET /api/users/:id/posts
+const getUserPosts = async (req, res, next) => {
+  try {
+    const { id } = req.params;
 
-  const duplicate = users.find(
-    (user) => user.email.toLowerCase() === normalizedEmail
-  );
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid user ID',
+      });
+    }
 
-  if (duplicate) {
-    return res.status(400).json({
-      success: false,
-      message: 'Email already exists',
+    const user = await User.findById(id);
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found',
+      });
+    }
+
+    const posts = await Post.find({ author: id })
+      .populate('author', 'name email')
+      .sort({ createdAt: -1 });
+
+    res.status(200).json({
+      success: true,
+      count: posts.length,
+      data: posts,
     });
+  } catch (error) {
+    next(error);
   }
-
-  const newUser = {
-    id: users.length ? Math.max(...users.map((user) => user.id)) + 1 : 1,
-    name: name.trim(),
-    email: normalizedEmail,
-  };
-
-  users.push(newUser);
-
-  res.status(201).json({
-    success: true,
-    message: 'User created successfully',
-    data: newUser,
-  });
 };
 
 module.exports = {
   getAllUsers,
   getUserById,
-  createUser,
+  getMyProfile,
+  updateMyProfile,
+  getUserPosts,
 };
