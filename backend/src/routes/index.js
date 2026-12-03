@@ -2,6 +2,8 @@
 const express = require('express');
 const postsRoutes = require('./posts');
 const usersRoutes = require('./users');
+const databaseCheckRoutes = require('./databaseCheck');
+const authRoutes = require('./auth');
 
 const router = express.Router();
 
@@ -21,5 +23,7 @@ router.get('/time', (req, res) => {
 
 router.use('/posts', postsRoutes);
 router.use('/users', usersRoutes);
+router.use('/database-check', databaseCheckRoutes);
+router.use('/auth', authRoutes);
 
 module.exports = router;

@@ -1,120 +1,212 @@
-const store = require('../data/store');
 
-const findPost = (id) => store.posts.find((p) => p.id === id);
+const Post = require('../models/Post');
 
-const sorters = {
-  newest: (a, b) => new Date(b.createdAt) - new Date(a.createdAt),
-  oldest: (a, b) => new Date(a.createdAt) - new Date(b.createdAt),
-  popular: (a, b) => b.likes - a.likes,
-};
+// GET /api/posts
+const getAllPosts = async (req, res, next) => {
+  try {
+    const { author, search, sort = 'newest' } = req.query;
 
-const getAllPosts = (req, res) => {
-  const { author, search, sort = 'newest' } = req.query;
+    const filter = {};
 
-  let result = [...store.posts];
+    if (author) {
+      filter.author = author;
+    }
 
-  if (author) {
-    result = result.filter((p) => p.author.toLowerCase() === author.toLowerCase());
-  }
+    if (search) {
+      filter.title = { $regex: search, $options: 'i' };
+    }
 
-  if (search) {
-    const term = search.toLowerCase();
-    result = result.filter((p) => p.title.toLowerCase().includes(term));
-  }
+    const sortOptions = {
+      newest: { createdAt: -1 },
+      oldest: { createdAt: 1 },
+      popular: { likes: -1 },
+    };
 
-  if (!sorters[sort]) {
-    return res.status(400).json({
-      error: 'sort must be newest, oldest or popular',
+    if (!sortOptions[sort]) {
+      return res.status(400).json({
+        success: false,
+        message: 'sort must be newest, oldest or popular',
+      });
+    }
+
+    const page = Number(req.query.page ?? 1);
+    const limit = Number(req.query.limit ?? 10);
+
+    if (
+      !Number.isInteger(page) || page < 1 ||
+      !Number.isInteger(limit) || limit < 1
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'page and limit must be positive whole numbers',
+      });
+    }
+
+    const skip = (page - 1) * limit;
+
+    const [posts, total] = await Promise.all([
+      Post.find(filter)
+        .populate('author', 'name email')
+        .sort(sortOptions[sort])
+        .skip(skip)
+        .limit(limit),
+      Post.countDocuments(filter),
+    ]);
+
+    res.json({
+      success: true,
+      posts,
+      pagination: {
+        page,
+        limit,
+        total,
+        pages: Math.ceil(total / limit),
+      },
     });
+  } catch (error) {
+    next(error);
   }
+};
 
-  result.sort(sorters[sort]);
+// GET /api/posts/:id
+const getPostById = async (req, res, next) => {
+  try {
+    const post = await Post.findById(req.postId)
+      .populate('author', 'name email');
 
-  const page = Number(req.query.page ?? 1);
-  const limit = Number(req.query.limit ?? 10);
+    if (!post) {
+      return res.status(404).json({
+        success: false,
+        message: 'Post not found',
+      });
+    }
 
-  if (!Number.isInteger(page) || page < 1 ||
-      !Number.isInteger(limit) || limit < 1) {
-    return res.status(400).json({
-      error: 'page and limit must be positive whole numbers',
+    res.json({ success: true, post });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/posts
+const createPost = async (req, res, next) => {
+  try {
+    const { title, content } = req.body;
+
+    const post = await Post.create({
+      title,
+      content,
+      author: req.user._id,
     });
+
+    await post.populate('author', 'name email');
+
+    res.status(201).json({
+      success: true,
+      message: 'Post created successfully',
+      post,
+    });
+  } catch (error) {
+    next(error);
   }
-
-  const start = (page - 1) * limit;
-
-  res.json({
-    posts: result.slice(start, start + limit),
-    pagination: {
-      page,
-      limit,
-      total: result.length,
-      pages: Math.ceil(result.length / limit),
-    },
-  });
 };
 
-const getPostById = (req, res) => {
-  const post = findPost(req.postId);
+// PUT /api/posts/:id
+const updatePost = async (req, res, next) => {
+  try {
+    const post = await Post.findById(req.postId);
 
-  if (!post) {
-    return res.status(404).json({ error: 'Post not found' });
+    if (!post) {
+      return res.status(404).json({
+        success: false,
+        message: 'Post not found',
+      });
+    }
+
+    const isOwner = post.author.toString() === req.user._id.toString();
+    const isAdmin = req.user.role === 'admin';
+
+    if (!isOwner && !isAdmin) {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not allowed to update this post',
+      });
+    }
+
+    const { title, content } = req.body;
+
+    if (title !== undefined) post.title = title;
+    if (content !== undefined) post.content = content;
+
+    await post.save();
+    await post.populate('author', 'name email');
+
+    res.json({
+      success: true,
+      message: 'Post updated successfully',
+      post,
+    });
+  } catch (error) {
+    next(error);
   }
-
-  res.json(post);
 };
 
-const createPost = (req, res) => {
-  const { title, content, author } = req.body;
+// DELETE /api/posts/:id
+const deletePost = async (req, res, next) => {
+  try {
+    const post = await Post.findById(req.postId);
 
-  const post = {
-    id: store.nextId++,
-    title: title.trim(),
-    content: content.trim(),
-    author: author.trim(),
-    createdAt: new Date().toISOString(),
-    likes: 0,
-  };
+    if (!post) {
+      return res.status(404).json({
+        success: false,
+        message: 'Post not found',
+      });
+    }
 
-  store.posts.push(post);
-  res.status(201).json(post);
+    const isOwner = post.author.toString() === req.user._id.toString();
+    const isAdmin = req.user.role === 'admin';
+
+    if (!isOwner && !isAdmin) {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not allowed to delete this post',
+      });
+    }
+
+    await post.deleteOne();
+
+    res.status(200).json({
+      success: true,
+      message: 'Post deleted successfully',
+    });
+  } catch (error) {
+    next(error);
+  }
 };
 
-const updatePost = (req, res) => {
-  const post = findPost(req.postId);
+// PATCH /api/posts/:id/like
+const likePost = async (req, res, next) => {
+  try {
+    const post = await Post.findByIdAndUpdate(
+      req.postId,
+      { $inc: { likes: 1 } },
+      { new: true, runValidators: true }
+    ).populate('author', 'name email');
 
-  if (!post) {
-    return res.status(404).json({ error: 'Post not found' });
+    if (!post) {
+      return res.status(404).json({
+        success: false,
+        message: 'Post not found',
+      });
+    }
+
+    res.json({
+      success: true,
+      message: 'Post liked successfully',
+      post,
+    });
+  } catch (error) {
+    next(error);
   }
-
-  const { title, content } = req.body;
-
-  if (title !== undefined) post.title = title.trim();
-  if (content !== undefined) post.content = content.trim();
-
-  post.updatedAt = new Date().toISOString();
-  res.json(post);
-};
-
-const deletePost = (req, res) => {
-  const index = store.posts.findIndex((p) => p.id === req.postId);
-
-  if (index === -1) {
-    return res.status(404).json({ error: 'Post not found' });
-  }
-
-  store.posts.splice(index, 1);
-  res.status(204).end();
-};
-
-const likePost = (req, res) => {
-  const post = findPost(req.postId);
-
-  if (!post) {
-    return res.status(404).json({ error: 'Post not found' });
-  }
-
-  post.likes += 1;
-  res.json(post);
 };
 
 module.exports = {
